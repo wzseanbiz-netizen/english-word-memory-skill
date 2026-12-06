@@ -6,7 +6,7 @@
   python3 word_memory.py <word> [--meaning "中文释义"] [--pos "词性"] [--example "例句"] [--mode assoc|affix]
 
 功能:
-  - 联想法(默认 assoc)：在 mapping.json 中查找单词内出现的词音片段，给出「译码」候选汉字与方法；另输出固定「英文编码」意象序列（仅作四法之一候选：优先熟词/拼音把大块并成好记中文，勿为编码而逐字母拆，模块越少越好）。
+  - 联想法(默认 assoc)：在 mapping.json 中查找单词内出现的词音片段，给出「译码」候选汉字与方法；另输出固定「英文编码」意象序列（仅作三法之一候选：优先熟词/拼音把大块并成好记中文，勿为编码而逐字母拆，模块越少越好）。
   - 词根词缀法(affix)：自动匹配已知前缀/后缀，输出词素拆解（词根查 references/affix.md）。
   - 仅做机械匹配，不编造含义；荒诞/通感/恐怖的创意成句由调用方完成。
 
@@ -19,7 +19,8 @@ import os
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAP_PATH = os.path.join(HERE, "mapping.json")
 
-METHOD_ORDER = {"熟词": 0, "拼音": 1, "谐音": 2, "编码": 3}
+METHOD_ORDER = {"熟词": 0, "拼音": 1, "编码": 3}
+# 谐音已于 2026-12-06 全禁（A48）：mapping.json 里 method 含「谐音」的条目一律不输出
 
 
 def load_map():
@@ -71,8 +72,10 @@ def find_chunks(word, entries):
     """返回单词中命中的片段（按长度降序），每片段附候选信息。"""
     w = word.lower()
     hits = [e for e in entries if e["chunk"].lower() and e["chunk"].lower() in w]
+    xie_off = [e for e in hits if "谐音" in str(e.get("method", ""))]
+    hits = [e for e in hits if "谐音" not in str(e.get("method", ""))]
     hits.sort(key=lambda e: len(e["chunk"]), reverse=True)
-    return hits
+    return hits, len(xie_off)
 
 
 def affix_word(word, affix):
@@ -131,6 +134,8 @@ def ordered_chunks(word, entries):
     w = word.lower()
     seen = []
     for e in entries:
+        if "谐音" in str(e.get("method", "")):
+            continue
         ch = e["chunk"].lower()
         if ch and ch in w:
             seen.append((w.find(ch), e))
@@ -154,7 +159,7 @@ def main():
         print_affix(args.word, affix, args.meaning, args.pos, args.example)
         return
     word = args.word
-    hits = find_chunks(word, entries)
+    hits, xie_count = find_chunks(word, entries)
 
     print("=" * 48)
     print("【%s】%s%s" % (word, args.pos and "(" + args.pos + ")", args.meaning and " " + args.meaning))
@@ -170,18 +175,20 @@ def main():
     else:
         print("  · 未在映射库命中，请人工按音节/熟词切分（如 earthquake→earth+quake）。")
 
-    print("\n步骤2 译码候选（四法皆可混用、按记忆友好度排序；编码非默认）:")
+    print("\n步骤2 译码候选（三法混用、按记忆友好度排序；编码非默认）:")
+    if xie_count:
+        print("  （已隐藏 %d 条谐音候选：谐音自 2026-12-06 全禁，A48）" % xie_count)
     for h in sorted(hits, key=lambda e: METHOD_ORDER.get(e["method"], 9)):
         print("  [%s] %s(%s) → %s" % (h["method"], h["chunk"], h["py"], "/".join(h["hanzi"])))
 
-    print("\n步骤3b 编码意象候选（固定编码表；仅四法之一、非默认，勿逐字母拆）:")
+    print("\n步骤3b 编码意象候选（固定编码表；仅三法之一、非默认，勿逐字母拆）:")
     enc = encode_word(word, encoding)
     if enc:
         for seg, img in enc:
             print("  · %s → %s" % (seg, img))
         pieces = " + ".join("%s(%s)" % (img, seg) for seg, img in enc)
         print("  意象序列: %s" % pieces)
-        print("  提醒: 编码法只是四法之一、非默认。优先用熟词/拼音把大块并成好记中文；仅当某段熟词/拼音都无好解时才用这些意象，不要为用编码而逐字母拆——模块越少越好。串联句词义须融进剧情（不得贴标签）。")
+        print("  提醒: 编码法只是三法之一、非默认。优先用熟词/拼音把大块并成好记中文；仅当某段熟词/拼音都无好解时才用这些意象，不要为用编码而逐字母拆——模块越少越好。串联句词义须融进剧情（不得贴标签）。")
     else:
         print("  · （单词为空）")
 
@@ -214,7 +221,7 @@ def main():
         print("  词义三向嵌入（以「%s」为例，须融进剧情而非贴标签）:" % meaning)
         print("    前置(背景): 「%s驾着%s…」" % (meaning, pieces))
         print("    中插(动作一环): 「%s载着%s…」（词义成动词合理成分，最融合）" % (pieces.split(" + ")[0], meaning))
-        print("    后置(收尾,偏弱): 「%s——这就是%s。」（仅无融合点时才用）" % (pieces, meaning))
+        print("    后置(收尾,偏弱): 词义放在动作结果里（如「…盖上，整张桌面被布覆盖」）；禁止「——这就是X」贴标签收尾。")
         print("  写法: 先产出几版，按『中文逻辑+词义融合度』筛掉贴标/拗口版，再从通过的里挑最有趣/最通感那句。")
         print("  例: machine → \"妈妈(ma)把下巴(chin)塞进机器(machine)，被饿(e)疯的鹅咬碎，血溅满脸。\"")
     else:
